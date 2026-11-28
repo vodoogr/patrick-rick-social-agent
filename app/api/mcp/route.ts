@@ -30,16 +30,16 @@ const handler = createMcpHandler(() => {
     description: "Read-only comparison of one saved draft with caller-supplied recent Metricool scheduled and published results. Never confirms publication or failure: matching posts are candidates requiring identity verification. Does not contact Metricool or save changes.",
     inputSchema: z.object({
       draft_id: z.string().uuid(), song: z.string().trim().min(1).max(200), still_scheduled: z.boolean(),
-      published_candidates: z.array(z.object({ platform: z.enum(["instagram", "tiktok"]), published_at: z.string().datetime({offset:true}), url: z.string().url().max(2048), caption: z.string().max(10000) })).max(100),
+      published_candidates: z.array(z.object({ platform: z.enum(["instagram", "tiktok", "youtube"]), published_at: z.string().datetime({offset:true}), url: z.string().url().max(2048), caption: z.string().max(10000) })).max(100),
     }),
   }, async ({ draft_id, song, still_scheduled, published_candidates }) => {
     if (process.env.VERCEL_ENV !== "preview" || !databaseConnection()) return fail("Publication evidence requires the configured Preview environment.");
     try {
       const sql=getNeon();
-      const rows=await sql`SELECT draft_id,platform,publication_date,metricool_brand_id,metricool_uuid,observed_at FROM public.metricool_observations WHERE draft_id=${draft_id}::uuid`;
+      const rows=await sql`SELECT draft_id,platform,publication_date,metricool_brand_id,metricool_uuid,observed_at FROM public.metricool_observations WHERE draft_id=${draft_id}::uuid UNION ALL SELECT draft_id,platform,publication_date,metricool_brand_id,metricool_uuid,observed_at FROM public.metricool_youtube_observations WHERE draft_id=${draft_id}::uuid`;
       if (!rows.length) return fail("No saved Metricool observation for this draft.");
       const row=rows[0];
-      const assessment=assessPublication({platform:row.platform as "instagram"|"tiktok",scheduled_at:new Date(row.publication_date as string).toISOString(),song,still_scheduled,observed_at:new Date().toISOString(),published_candidates});
+      const assessment=assessPublication({platform:row.platform as "instagram"|"tiktok"|"youtube",scheduled_at:new Date(row.publication_date as string).toISOString(),song,still_scheduled,observed_at:new Date().toISOString(),published_candidates});
       return result({draft_id,metricool_brand_id:row.metricool_brand_id,metricool_uuid:row.metricool_uuid,stored_observed_at:row.observed_at,assessment,note:"Evidence and schedule presence supplied by caller; verify Metricool brand, UUID and data freshness. No status was saved or confirmed."});
     } catch { return fail("Could not assess publication evidence. Check Preview database and supplied data."); }
   });
@@ -48,7 +48,7 @@ const handler = createMcpHandler(() => {
     description: "On user request save recent caller-supplied Metricool observations for existing proposal drafts in Preview. Does not contact Metricool, schedule, publish, or verify observations. Refresh Metricool before every update.",
     inputSchema: z.object({ proposal_id: z.string().uuid(), metricool_brand_id: z.string().regex(/^\d+$/), observations: z.array(z.object({
       draft_id: z.string().uuid(), metricool_post_id: z.string().regex(/^\d+$/), metricool_uuid: z.string().regex(/^-?\d+$/),
-      metricool_brand_id: z.string().regex(/^\d+$/), platform: z.enum(["instagram", "tiktok"]),
+      metricool_brand_id: z.string().regex(/^\d+$/), platform: z.enum(["instagram", "tiktok", "youtube"]),
       publication_date: z.string().datetime({ offset: true }), status: z.enum(["PENDING", "PUBLISHING", "PUBLISHED", "ERROR", "AWAITING_CONFIRMATION"]),
       auto_publish: z.boolean(), has_media: z.boolean(),
     })).min(1).max(100) }),
@@ -62,11 +62,17 @@ const handler = createMcpHandler(() => {
         await client.query("BEGIN");
         const drafts = await client.query(`SELECT d.id::text,d.platform,d.title FROM public.social_calendar_proposal_items i JOIN public.content_drafts d ON d.id=i.draft_id WHERE i.proposal_id=$1::uuid FOR SHARE OF d`, [proposal_id]);
         reconcileMetricool(drafts.rows, observations, metricool_brand_id);
+        for (const key of observations.map(x => `${x.metricool_brand_id}:${x.metricool_uuid}`).sort()) {
+          await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [key]);
+        }
         for (const item of observations) {
-          const saved = await client.query(`INSERT INTO public.metricool_observations(draft_id,proposal_id,metricool_brand_id,metricool_uuid,metricool_post_id,platform,publication_date,status,auto_publish,has_media)
+          const table = item.platform === "youtube" ? "metricool_youtube_observations" : "metricool_observations";
+          const duplicate = await client.query(`SELECT draft_id::text FROM public.metricool_observations WHERE metricool_brand_id=$1 AND metricool_uuid=$2 UNION ALL SELECT draft_id::text FROM public.metricool_youtube_observations WHERE metricool_brand_id=$1 AND metricool_uuid=$2`, [item.metricool_brand_id,item.metricool_uuid]);
+          if (duplicate.rows.some(row => row.draft_id !== item.draft_id.toLowerCase())) throw new Error("Metricool UUID already linked to another draft.");
+          const saved = await client.query(`INSERT INTO public.${table}(draft_id,proposal_id,metricool_brand_id,metricool_uuid,metricool_post_id,platform,publication_date,status,auto_publish,has_media)
             VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7::timestamptz,$8,$9,$10)
             ON CONFLICT (draft_id) DO UPDATE SET proposal_id=EXCLUDED.proposal_id,metricool_post_id=EXCLUDED.metricool_post_id,publication_date=EXCLUDED.publication_date,status=EXCLUDED.status,auto_publish=EXCLUDED.auto_publish,has_media=EXCLUDED.has_media,observed_at=now()
-            WHERE metricool_observations.metricool_brand_id=EXCLUDED.metricool_brand_id AND metricool_observations.metricool_uuid=EXCLUDED.metricool_uuid AND metricool_observations.platform=EXCLUDED.platform RETURNING draft_id`,
+            WHERE ${table}.metricool_brand_id=EXCLUDED.metricool_brand_id AND ${table}.metricool_uuid=EXCLUDED.metricool_uuid AND ${table}.platform=EXCLUDED.platform RETURNING draft_id`,
             [item.draft_id,proposal_id,item.metricool_brand_id,item.metricool_uuid,item.metricool_post_id,item.platform,item.publication_date,item.status,item.auto_publish,item.has_media]);
           if (saved.rowCount !== 1) throw new Error("Existing mapping conflicts; no observations saved.");
         }
@@ -81,7 +87,7 @@ const handler = createMcpHandler(() => {
     inputSchema: z.object({ proposal_id: z.string().uuid() }),
   }, async ({ proposal_id }) => {
     if (process.env.VERCEL_ENV !== "preview" || !databaseConnection()) return fail("Observations require the configured Preview environment.");
-    try { const sql=getNeon(); const rows=await sql`SELECT o.*,d.title FROM public.metricool_observations o JOIN public.content_drafts d ON d.id=o.draft_id WHERE o.proposal_id=${proposal_id}::uuid ORDER BY o.publication_date,o.draft_id`;
+    try { const sql=getNeon(); const rows=await sql`SELECT o.*,d.title FROM (SELECT * FROM public.metricool_observations UNION ALL SELECT * FROM public.metricool_youtube_observations) o JOIN public.content_drafts d ON d.id=o.draft_id WHERE o.proposal_id=${proposal_id}::uuid ORDER BY o.publication_date,o.draft_id`;
       return result({observations:rows,note:"Caller-supplied historical observations; refresh Metricool before relying on current status."});
     } catch { return fail("Could not read observations. Check the Preview migration and database access."); }
   });
@@ -93,7 +99,7 @@ const handler = createMcpHandler(() => {
       metricool_brand_id: z.string().regex(/^\d+$/),
       observations: z.array(z.object({
         draft_id: z.string().uuid(), metricool_post_id: z.string().regex(/^\d+$/), metricool_brand_id: z.string().regex(/^\d+$/),
-        platform: z.enum(["instagram", "tiktok"]), publication_date: z.string().datetime({ offset: true }),
+        platform: z.enum(["instagram", "tiktok", "youtube"]), publication_date: z.string().datetime({ offset: true }),
         status: z.enum(["PENDING", "PUBLISHING", "PUBLISHED", "ERROR", "AWAITING_CONFIRMATION"]),
         auto_publish: z.boolean(), has_media: z.boolean(),
       })).min(1).max(100),

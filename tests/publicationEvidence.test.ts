@@ -13,3 +13,8 @@ test("requires matching network, valid domain, caption and time", () => {
   assert.equal(result.candidates.length, 0);
   assert.equal(assessPublication({ ...base, still_scheduled: true, published_candidates: [] }).state, "scheduled_observed");
 });
+test("accepts a YouTube link only as an unconfirmed candidate", () => {
+  const result = assessPublication({ ...base, platform: "youtube", published_candidates: [{ platform: "youtube", published_at: "2026-12-01T18:01:00+01:00", url: "https://www.youtube.com/shorts/abc", caption: "QUIET HEAT" }] });
+  assert.equal(result.state, "unconfirmed_after_due");
+  assert.equal(result.candidates.length, 1);
+});

@@ -2,7 +2,7 @@ export type MetricoolObservation = {
   draft_id: string;
   metricool_post_id: string;
   metricool_brand_id: string;
-  platform: "instagram" | "tiktok";
+  platform: "instagram" | "tiktok" | "youtube";
   publication_date: string;
   status: "PENDING" | "PUBLISHING" | "PUBLISHED" | "ERROR" | "AWAITING_CONFIRMATION";
   auto_publish: boolean;

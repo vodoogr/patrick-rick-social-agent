@@ -9,3 +9,5 @@ Solo opera en Preview con acceso a la base de datos. No crea, modifica, programa
 ## Observaciones persistentes
 
 La migración `database/metricool_observations.sql` guarda un vínculo por borrador y una última observación facilitada por el cliente. `save_metricool_observations` valida pertenencia a la propuesta, marca, red y unicidad; no permite cambiar de marca o UUID para un vínculo existente. El ID numérico de Metricool puede cambiar: el UUID estable identifica la publicación. `list_metricool_observations` devuelve lo último registrado, con hora y procedencia. Son datos históricos, no una consulta automática ni una verificación de contenido o derechos. Debe consultarse Metricool antes de actualizar o decidir; no existen historial completo, revocación automática ni detección universal de duplicados.
+
+La migración aditiva `database/metricool_youtube_observations.sql` añade vínculos para Shorts sin alterar la tabla anterior. Las herramientas de conciliación, consulta y evaluación admiten YouTube. El UUID se compara entre ambas tablas durante las escrituras de la herramienta; las consultas siguen sin actualizar Metricool automáticamente.

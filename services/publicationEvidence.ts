@@ -1,12 +1,12 @@
-type Network = "instagram" | "tiktok";
+type Network = "instagram" | "tiktok" | "youtube";
 export type PublishedCandidate = { platform: Network; published_at: string; url: string; caption: string };
 
 function hostMatches(platform: Network, rawUrl: string): boolean {
   try {
     const url = new URL(rawUrl);
     const host = url.hostname.toLowerCase();
-    const base = platform === "instagram" ? "instagram.com" : "tiktok.com";
-    return url.protocol === "https:" && (host === base || host.endsWith(`.${base}`));
+    const base = platform === "instagram" ? "instagram.com" : platform === "tiktok" ? "tiktok.com" : "youtube.com";
+    return url.protocol === "https:" && (host === base || host.endsWith(`.${base}`) || (platform === "youtube" && host === "youtu.be"));
   } catch { return false; }
 }
 
